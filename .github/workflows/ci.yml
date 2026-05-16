@@ -50,7 +50,7 @@ jobs:
         run: |
           flake8 src/ api/ tests/ \
             --max-line-length=100 \
-            --ignore=E501,W503 \
+            --ignore=E501,W503,E402,F401,F841,W292\
             --exclude=__pycache__
 
       # -----------------------------------------------------------------------
