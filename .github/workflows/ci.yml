@@ -1,0 +1,128 @@
+name: ML Pipeline CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-train-deploy:
+    name: Test → Lint → (Retrain on main)
+    runs-on: ubuntu-latest
+
+    steps:
+      # -----------------------------------------------------------------------
+      # 1. Checkout
+      # -----------------------------------------------------------------------
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # -----------------------------------------------------------------------
+      # 2. Python setup
+      # -----------------------------------------------------------------------
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # -----------------------------------------------------------------------
+      # 3. Cache pip packages (keyed on requirements hash)
+      # -----------------------------------------------------------------------
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      # -----------------------------------------------------------------------
+      # 4. Install dependencies
+      # -----------------------------------------------------------------------
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # -----------------------------------------------------------------------
+      # 5. Lint
+      # -----------------------------------------------------------------------
+      - name: Lint with flake8
+        run: |
+          flake8 src/ api/ tests/ \
+            --max-line-length=100 \
+            --ignore=E501,W503 \
+            --exclude=__pycache__
+
+      # -----------------------------------------------------------------------
+      # 6. Run tests with coverage
+      # -----------------------------------------------------------------------
+      - name: Run pytest with coverage
+        run: |
+          pytest tests/ \
+            -v \
+            --tb=short \
+            --cov=src \
+            --cov=api \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml \
+            -k "not test_load_raw_data and not test_churn_column and not test_total_charges and not test_split and not test_stratif and not test_preprocessor"
+        # Note: preprocess tests are skipped in CI because the raw CSV is not
+        # committed (it's 1.5 MB; use Kaggle CLI in a data-pipeline job instead).
+        # The predict and API tests run fully via mocks.
+
+      # -----------------------------------------------------------------------
+      # 7. Upload coverage report
+      # -----------------------------------------------------------------------
+      - name: Upload coverage to artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage.xml
+
+      # -----------------------------------------------------------------------
+      # 8. Retrain on merge to main (requires the Kaggle dataset to be available)
+      # -----------------------------------------------------------------------
+      - name: Download Telco dataset (main branch only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ]; then
+            pip install kaggle
+            kaggle datasets download -d blastchar/telco-customer-churn -p data/raw/ --unzip
+            echo "Dataset downloaded"
+          else
+            echo "KAGGLE_USERNAME/KAGGLE_KEY secrets not set — skipping dataset download"
+          fi
+
+      - name: Run preprocessing (main branch only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          if [ -f "data/raw/WA_Fn-UseC_-Telco-Customer-Churn.csv" ]; then
+            python src/preprocess.py
+          else
+            echo "Dataset not present — skipping preprocessing"
+          fi
+
+      - name: Run training (main branch only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          if [ -f "data/processed/X_train.npy" ]; then
+            python src/train.py
+          else
+            echo "Processed data not present — skipping training"
+          fi
+
+      # -----------------------------------------------------------------------
+      # 9. Upload MLflow artefacts
+      # -----------------------------------------------------------------------
+      - name: Upload MLflow run artefacts
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-artifacts
+          path: |
+            mlruns.db
+            models/
+          if-no-files-found: ignore

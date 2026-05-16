@@ -1,0 +1,17 @@
+churn-mlops/
+__pycache__/
+*.pyc
+*.pyo
+.env
+data/raw/
+data/processed/
+models/
+mlruns.db
+mlruns/
+monitoring/drift_report.html
+.DS_Store
+*.egg-info/
+dist/
+build/
+coverage.xml
+.coverage
